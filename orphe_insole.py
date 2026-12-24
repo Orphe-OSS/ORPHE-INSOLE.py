@@ -15,6 +15,39 @@ SERVICE_OTHER_UUID = "db1b7aca-cda5-4453-a49b-33a53d3f0833"
 
 WRITE_WAIT_INTERVAL_SEC = 0.5
 
+ACQUISITION_MODE_REQUEST = "request"
+ACQUISITION_MODE_REALTIME = "realtime"
+SUPPORTED_ACQUISITION_MODES = (
+    ACQUISITION_MODE_REQUEST,
+    ACQUISITION_MODE_REALTIME,
+)
+SUPPORTED_SAMPLING_RATES = (100, 200)
+
+READ_MODE_REQUEST = 0x02
+READ_MODE_REALTIME_200HZ = 0x03
+READ_MODE_REALTIME_100HZ = 0x04
+
+REQUEST_CONTROL_HEADER = 0x0B
+REQUEST_RESPONSE_HEADER = 0x35
+REQUEST_SENSOR_DATA_HEADER = 0x36
+REQUEST_SUB_CURRENT_SERIAL = 0x01
+REQUEST_SUB_GET_DATA = 0x02
+REQUEST_SUB_CLEAR = 0x03
+REQUEST_SUB_START_MONITOR = 0x04
+REQUEST_SUB_STOP_MONITOR = 0x06
+
+UINT16_MODULO = 65536
+REQUEST_MAX_RANGES = 30
+REQUEST_MAX_SERIALS = 200
+REQUEST_MAX_CARRY_OVER_SERIALS = 100
+REQUEST_RING_BUFFER_CAPACITY = 1500
+REQUEST_POLLING_INTERVAL_SEC = 0.2
+REQUEST_ONE_SHOT_TIMEOUT_SEC = 5.0
+REQUEST_SERIAL_TIMEOUT_SEC = 0.05
+REQUEST_CONTROL_TIMEOUT_SEC = 0.2
+REQUEST_COMMAND_RETRIES = 10
+REQUEST_QUEUE_MAXSIZE = 512
+
 
 def to_timestamp(hours, minutes, seconds, ms_high, ms_low):
     """
@@ -401,7 +434,7 @@ class SensorValuesData:
         quat: クォータニオンの値
     """
 
-    def __init__(self, owner, data, sensor_range):
+    def __init__(self, owner, data, sensor_range, sampling_rate=200):
         """
         コンストラクタ
 
@@ -409,6 +442,7 @@ class SensorValuesData:
             owner: オーナー（SensorValuesDataを生成したオブジェクトで、Orpheクラスのインスタンスが入っている。これはコールバック関数を登録するため）
             data: 生データ
             sensor_range: 加速度センサとジャイロセンサのレンジ。Rangeクラスのインスタンス
+            sampling_rate: コールバックするサンプルの周波数（100または200Hz）
             """
         if data[0] == 50:
             self.data = data
@@ -498,7 +532,7 @@ class SensorValuesData:
                     owner.got_quat_callback(self.quat)
 
         # 200Hz streaming gyro accel pressure
-        elif data[0] == 55:
+        elif data[0] == REQUEST_SENSOR_DATA_HEADER or data[0] == 55:
             self.data = data
             self.type = int.from_bytes(
                 data[0:1], byteorder='big', signed=False)
@@ -508,7 +542,12 @@ class SensorValuesData:
                 data[3], data[4], data[5], data[6], data[7])
             each_timestamp = self.timestamp
 
-            for i in range(3, -1, -1):
+            sample_indices = range(3, -1, -1)
+            if sampling_rate == 100:
+                # ところてんデータは200Hz固定なので、10ms間隔に間引く。
+                sample_indices = (3, 1)
+
+            for packet_number, i in enumerate(sample_indices):
                 step = 24*i
                 self.acc = AccData()
                 self.acc.x = int.from_bytes(
@@ -559,28 +598,19 @@ class SensorValuesData:
                 self.converted_gyro.serial_number = self.serial_number
                 # self.quat.serial_number = self.serial_number
                 self.pressure.serial_number = self.serial_number
-                self.acc.packet_number = 3-i
-                self.converted_acc.packet_number = 3-i
-                self.gyro.packet_number = 3-i
-                self.converted_gyro.packet_number = 3-i
+                self.acc.packet_number = packet_number
+                self.converted_acc.packet_number = packet_number
+                self.gyro.packet_number = packet_number
+                self.converted_gyro.packet_number = packet_number
                 # self.quat.packet_number = 3-i
-                self.pressure.packet_number = 3-i
+                self.pressure.packet_number = packet_number
 
-                if i == 3:
-                    self.acc.timestamp = each_timestamp
-                    self.converted_acc.timestamp = each_timestamp
-                    self.gyro.timestamp = each_timestamp
-                    self.converted_gyro.timestamp = each_timestamp
-                    # self.quat.timestamp = each_timestamp
-                    self.pressure.timestamp = each_timestamp
-                else:
-                    each_timestamp = each_timestamp + data[28+step]
-                    self.acc.timestamp = each_timestamp
-                    self.converted_acc.timestamp = each_timestamp
-                    self.gyro.timestamp = each_timestamp
-                    self.converted_gyro.timestamp = each_timestamp
-                    # self.quat.timestamp = each_timestamp
-                    self.pressure.timestamp = each_timestamp
+                each_timestamp = self.timestamp + packet_number * (1000 // sampling_rate)
+                self.acc.timestamp = each_timestamp
+                self.converted_acc.timestamp = each_timestamp
+                self.gyro.timestamp = each_timestamp
+                self.converted_gyro.timestamp = each_timestamp
+                self.pressure.timestamp = each_timestamp
 
                 # コールバック関数が設定されている場合、コールバック関数を呼び出す
                 if hasattr(owner, 'got_acc_callback') and owner.got_acc_callback:
@@ -607,7 +637,7 @@ class SensorValuesData:
                 data[3], data[4], data[5], data[6], data[7])
             each_timestamp = self.timestamp
 
-            for i in range(1, -1, -1):
+            for packet_number, i in enumerate(range(1, -1, -1)):
                 step = 32*i
                 self.acc = AccData()
                 self.acc.x = int.from_bytes(
@@ -658,13 +688,14 @@ class SensorValuesData:
                 self.converted_gyro.serial_number = self.serial_number
                 self.quat.serial_number = self.serial_number
                 self.pressure.serial_number = self.serial_number
-                self.acc.packet_number = 1-i
-                self.converted_acc.packet_number = 1-i
-                self.gyro.packet_number = 1-i
-                self.converted_gyro.packet_number = 1-i
-                self.quat.packet_number = 1-i
-                self.pressure.packet_number = 1-i
+                self.acc.packet_number = packet_number
+                self.converted_acc.packet_number = packet_number
+                self.gyro.packet_number = packet_number
+                self.converted_gyro.packet_number = packet_number
+                self.quat.packet_number = packet_number
+                self.pressure.packet_number = packet_number
 
+                each_timestamp = self.timestamp + packet_number * 10
                 self.acc.timestamp = each_timestamp
                 self.converted_acc.timestamp = each_timestamp
                 self.gyro.timestamp = each_timestamp
@@ -736,13 +767,35 @@ class Orphe:
     ORPHE COREのBLE通信を行うクラス
     """
 
-    def __init__(self):
+    def __init__(self, acquisition_mode="request", sampling_rate=100):
         """
         コンストラクタ
+
+        Args:
+            acquisition_mode(str): "request"（ところてん方式）または
+                "realtime"（BLEリアルタイム通知）。デフォルトは"request"。
+            sampling_rate(int): 100または200[Hz]。デフォルトは100。
         """
-        self.serial_number_prev = 0
+        if acquisition_mode not in SUPPORTED_ACQUISITION_MODES:
+            raise ValueError(
+                "acquisition_mode must be 'request' or 'realtime'."
+            )
+        if sampling_rate not in SUPPORTED_SAMPLING_RATES:
+            raise ValueError("sampling_rate must be 100 or 200[Hz].")
+
+        self.acquisition_mode = acquisition_mode
+        self.sampling_rate = sampling_rate
+        self.serial_number_prev = None
         self.client = None
+        self.device_information = None
         self.step_count = StepCount()  # 歩数
+        self._sensor_notification_started = False
+        self._request_running = False
+        self._request_task = None
+        self._request_queue = asyncio.Queue(maxsize=REQUEST_QUEUE_MAXSIZE)
+        self._request_write_lock = asyncio.Lock()
+        self._request_last_serial = None
+        self._request_carry_over = []
 
     def set_lost_data_callback(self, callback):
         """
@@ -1038,10 +1091,355 @@ class Orphe:
         if mode != 1 and mode != 3 and mode != 4:
             print("mode must be 1, 3, or 4.")
             return
-        ba_write = bytearray([0x0D, mode])
-        await self.client.write_gatt_char(CHARACTERISTIC_DEVICE_INFORMATION_UUID, ba_write)
-        # 指定ms待つ（これがないと即座にdevice informationを読み込まれると正しいデータ取得ができないため）
-        await asyncio.sleep(WRITE_WAIT_INTERVAL_SEC)
+        # 旧APIでストリーミングモードを明示した場合は、
+        # 従来どおりrealtimeで取得する。
+        self.acquisition_mode = ACQUISITION_MODE_REALTIME
+        if mode == READ_MODE_REALTIME_100HZ:
+            self.sampling_rate = 100
+        else:
+            self.sampling_rate = 200
+        await self._write_read_mode(mode)
+
+    async def _write_read_mode(self, mode):
+        """センサーデータの読み取りモードをデバイスへ設定する。"""
+        async with self._request_write_lock:
+            await self.client.write_gatt_char(
+                CHARACTERISTIC_DEVICE_INFORMATION_UUID,
+                bytearray([0x0D, mode]),
+            )
+        await asyncio.sleep(0.1)
+
+    def _drain_request_queue(self):
+        while not self._request_queue.empty():
+            try:
+                self._request_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+
+    async def _wait_request_response(self, timeout):
+        try:
+            return await asyncio.wait_for(
+                self._request_queue.get(), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            return None
+
+    async def _write_request_command(self, payload):
+        async with self._request_write_lock:
+            await self.client.write_gatt_char(
+                CHARACTERISTIC_DEVICE_INFORMATION_UUID,
+                bytearray(payload),
+            )
+
+    async def _request_control_command(self, subcommand):
+        """ところてんの制御コマンドをACKが返るまで再試行する。"""
+        for _ in range(REQUEST_COMMAND_RETRIES):
+            self._drain_request_queue()
+            await self._write_request_command(
+                [REQUEST_CONTROL_HEADER, subcommand]
+            )
+            response = await self._wait_request_response(
+                REQUEST_CONTROL_TIMEOUT_SEC
+            )
+            if (
+                response is not None
+                and len(response) >= 2
+                and response[0] == REQUEST_RESPONSE_HEADER
+                and response[1] == subcommand
+            ):
+                return True
+        return False
+
+    async def _prepare_request_collection(self):
+        self._request_last_serial = None
+        self._request_carry_over = []
+        commands = (
+            (REQUEST_SUB_STOP_MONITOR, "stop monitor"),
+            (REQUEST_SUB_CLEAR, "clear buffered data"),
+            (REQUEST_SUB_START_MONITOR, "start monitor"),
+        )
+        for subcommand, name in commands:
+            if not await self._request_control_command(subcommand):
+                raise RuntimeError(f"Failed to {name} for request mode.")
+        # FW側のリングバッファがデータを保持し始めるのを待つ。
+        await asyncio.sleep(1.0)
+
+    async def _get_current_request_serial(self):
+        for _ in range(REQUEST_COMMAND_RETRIES):
+            self._drain_request_queue()
+            await self._write_request_command(
+                [REQUEST_CONTROL_HEADER, REQUEST_SUB_CURRENT_SERIAL]
+            )
+            response = await self._wait_request_response(
+                REQUEST_SERIAL_TIMEOUT_SEC
+            )
+            if (
+                response is not None
+                and len(response) >= 7
+                and response[0] == REQUEST_RESPONSE_HEADER
+                and response[1] == REQUEST_SUB_CURRENT_SERIAL
+            ):
+                serial_number = int.from_bytes(response[2:4], "big")
+                watermark = response[4]
+                accumulated_count = int.from_bytes(response[5:7], "big")
+                return serial_number, watermark, accumulated_count
+            await asyncio.sleep(0.001)
+        return None
+
+    @staticmethod
+    def _serial_distance(start_exclusive, end_inclusive):
+        return (end_inclusive - start_exclusive) % UINT16_MODULO
+
+    @staticmethod
+    def _expand_request_ranges(requests):
+        return [
+            (start + offset) % UINT16_MODULO
+            for start, count in requests
+            for offset in range(count)
+        ]
+
+    @staticmethod
+    def _compress_request_serials(serials):
+        if not serials:
+            return []
+        result = []
+        sorted_serials = sorted(serials)
+        start = previous = sorted_serials[0]
+        count = 1
+        for serial_number in sorted_serials[1:]:
+            if serial_number == previous + 1:
+                count += 1
+            else:
+                result.append((start, count))
+                start = serial_number
+                count = 1
+            previous = serial_number
+        result.append((start, count))
+        return result
+
+    @staticmethod
+    def _build_request_packet(requests):
+        if len(requests) > REQUEST_MAX_RANGES:
+            raise ValueError("A request packet can contain at most 30 ranges.")
+        packet = [REQUEST_CONTROL_HEADER, REQUEST_SUB_GET_DATA]
+        for start_serial, count in requests:
+            packet.extend(
+                [
+                    (start_serial >> 8) & 0xFF,
+                    start_serial & 0xFF,
+                    (count >> 8) & 0xFF,
+                    count & 0xFF,
+                ]
+            )
+        packet.extend([0] * (4 * (REQUEST_MAX_RANGES - len(requests))))
+        return bytearray(packet)
+
+    def _take_request_carry_over(self, max_ranges, max_serials):
+        selected = []
+        remaining = []
+        budget = max_serials
+        for start, count in self._request_carry_over:
+            if len(selected) >= max_ranges or budget <= 0:
+                remaining.append((start, count))
+                continue
+            take = min(count, budget)
+            selected.append((start, take))
+            budget -= take
+            if take < count:
+                remaining.append(
+                    ((start + take) % UINT16_MODULO, count - take)
+                )
+        self._request_carry_over = remaining
+        return selected
+
+    async def _receive_requested_data(self, expected_serials):
+        received = {}
+        no_data_serials = set()
+        deadline = (
+            asyncio.get_running_loop().time()
+            + REQUEST_ONE_SHOT_TIMEOUT_SEC
+        )
+
+        while len(received) + len(no_data_serials) < len(expected_serials):
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            response = await self._wait_request_response(remaining)
+            if response is None:
+                break
+            if (
+                len(response) >= 6
+                and response[0] == REQUEST_RESPONSE_HEADER
+                and response[1] == REQUEST_SUB_GET_DATA
+            ):
+                start = int.from_bytes(response[2:4], "big")
+                count = int.from_bytes(response[4:6], "big")
+                for offset in range(count):
+                    no_data_serials.add((start + offset) % UINT16_MODULO)
+                continue
+            if len(response) >= 3 and response[0] == REQUEST_SENSOR_DATA_HEADER:
+                serial_number = int.from_bytes(response[1:3], "big")
+                if serial_number in expected_serials:
+                    received.setdefault(serial_number, response)
+        return received, no_data_serials
+
+    def _notify_lost_request_data(self, serials):
+        if not serials:
+            return
+        callback = getattr(self, "lost_data_callback", None)
+        if callback is None:
+            return
+        for start, count in self._compress_request_serials(serials):
+            callback(
+                (start - 1) % UINT16_MODULO,
+                (start + count) % UINT16_MODULO,
+            )
+
+    def _deliver_sensor_packet(self, data, check_realtime_loss=False):
+        sensor_values = SensorValuesData(
+            self,
+            data,
+            self.device_information.range,
+            sampling_rate=self.sampling_rate,
+        )
+        if check_realtime_loss:
+            previous = self.serial_number_prev
+            if previous is not None:
+                distance = self._serial_distance(
+                    previous, sensor_values.serial_number
+                )
+                if distance > 1:
+                    callback = getattr(self, "lost_data_callback", None)
+                    if callback is not None:
+                        callback(previous, sensor_values.serial_number)
+            self.serial_number_prev = sensor_values.serial_number
+
+    async def _poll_request_once(self):
+        serial_info = await self._get_current_request_serial()
+        if serial_info is None:
+            return False
+        current_serial, _watermark, accumulated_count = serial_info
+
+        carry_over = self._take_request_carry_over(
+            REQUEST_MAX_RANGES - 1,
+            REQUEST_MAX_SERIALS,
+        )
+        carry_over_count = sum(count for _, count in carry_over)
+        max_new_request = REQUEST_MAX_SERIALS - carry_over_count
+
+        if self._request_last_serial is None:
+            request_size = min(accumulated_count, max_new_request)
+            start_serial = (
+                (current_serial - (request_size - 1)) % UINT16_MODULO
+                if request_size > 0
+                else 0
+            )
+        else:
+            need = self._serial_distance(
+                self._request_last_serial, current_serial
+            )
+            if need > REQUEST_RING_BUFFER_CAPACITY:
+                skipped = need - REQUEST_RING_BUFFER_CAPACITY
+                first_skipped = (
+                    self._request_last_serial + 1
+                ) % UINT16_MODULO
+                skipped_serials = {
+                    (first_skipped + offset) % UINT16_MODULO
+                    for offset in range(skipped)
+                }
+                self._notify_lost_request_data(skipped_serials)
+                self._request_last_serial = (
+                    self._request_last_serial + skipped
+                ) % UINT16_MODULO
+                self._request_carry_over = []
+                need = self._serial_distance(
+                    self._request_last_serial, current_serial
+                )
+            request_size = min(need, max_new_request)
+            start_serial = (self._request_last_serial + 1) % UINT16_MODULO
+
+        requests = []
+        if request_size > 0:
+            requests.append((start_serial, request_size))
+        requests.extend(carry_over)
+        if not requests:
+            return False
+
+        expected_order = self._expand_request_ranges(requests)
+        expected_serials = set(expected_order)
+        new_serials = {
+            (start_serial + offset) % UINT16_MODULO
+            for offset in range(request_size)
+        }
+
+        self._drain_request_queue()
+        await self._write_request_command(self._build_request_packet(requests))
+        received, no_data_serials = await self._receive_requested_data(
+            expected_serials
+        )
+
+        all_missed = expected_serials.difference(received)
+        confirmed_lost = all_missed.intersection(no_data_serials)
+        ble_loss = all_missed.difference(no_data_serials)
+        new_no_data = no_data_serials.intersection(new_serials)
+        self._notify_lost_request_data(confirmed_lost)
+
+        if ble_loss:
+            self._request_carry_over.extend(
+                self._compress_request_serials(ble_loss)
+            )
+            pending_count = sum(
+                count for _, count in self._request_carry_over
+            )
+            if pending_count > REQUEST_MAX_CARRY_OVER_SERIALS:
+                self._notify_lost_request_data(
+                    set(self._expand_request_ranges(self._request_carry_over))
+                )
+                self._request_carry_over = []
+                self._request_last_serial = None
+
+        if new_no_data:
+            self._request_last_serial = None
+            self._request_carry_over = []
+        elif request_size > 0:
+            self._request_last_serial = (
+                start_serial + request_size - 1
+            ) % UINT16_MODULO
+
+        for serial_number in expected_order:
+            packet = received.get(serial_number)
+            if packet is not None:
+                self._deliver_sensor_packet(packet)
+        return True
+
+    async def _request_poll_loop(self):
+        while self._request_running and self.is_connected():
+            try:
+                await self._poll_request_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                print(f"Request mode polling failed: {error}")
+            if self._request_running:
+                await asyncio.sleep(REQUEST_POLLING_INTERVAL_SEC)
+
+    async def _cancel_request_task(self):
+        self._request_running = False
+        if self._request_task is None:
+            return
+        self._request_task.cancel()
+        try:
+            await self._request_task
+        except asyncio.CancelledError:
+            pass
+        self._request_task = None
+
+    async def _drain_remaining_request_data(self):
+        deadline = asyncio.get_running_loop().time() + 30.0
+        while asyncio.get_running_loop().time() < deadline:
+            collected = await self._poll_request_once()
+            if not collected:
+                break
 
     async def set_gyro_range(self, gyro_range):
         """
@@ -1071,27 +1469,71 @@ class Orphe:
         if (self.is_connected() == False):
             return
 
+        if not data:
+            return
+
+        if self.acquisition_mode == ACQUISITION_MODE_REQUEST:
+            packet = bytes(data)
+            if self._request_queue.full():
+                try:
+                    self._request_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                self._request_queue.put_nowait(packet)
+            except asyncio.QueueFull:
+                pass
+            return
+
         # データの長さを確認
         if data[0] == 50 or data[0] == 55 or data[0] == 56:
-            sensor_values = SensorValuesData(
-                self, data, self.device_information.range)
-            if (sensor_values.serial_number - self.serial_number_prev) > 1:
-                # データ欠損の場合
-                # コールバック関数が設定されている場合、コールバック関数を呼び出す
-                if hasattr(self, 'lost_data_callback') and self.lost_data_callback:
-                    self.lost_data_callback(
-                        self.serial_number_prev, sensor_values.serial_number)
-            self.serial_number_prev = sensor_values.serial_number
+            self._deliver_sensor_packet(data, check_realtime_loss=True)
         elif data[0] == 40:
-            sensor_values = SensorValuesData(
-                self, data, self.device_information.range)
+            SensorValuesData(self, data, self.device_information.range)
 
     async def start_sensor_values_notification(self):
         """
         センサの値の通知を開始する。ただしセンサ値のレンジを取得しておかないといけないので、最初にデバイス情報を取得する
         """
+        if self._sensor_notification_started:
+            return
         await self.read_device_information()
-        await self.client.start_notify(CHARACTERISTIC_SENSOR_VALUES_UUID, self.sensor_values_notification_handler)
+        await self.client.start_notify(
+            CHARACTERISTIC_SENSOR_VALUES_UUID,
+            self.sensor_values_notification_handler,
+        )
+        self._sensor_notification_started = True
+        self.serial_number_prev = None
+        try:
+            if self.acquisition_mode == ACQUISITION_MODE_REQUEST:
+                await self._write_read_mode(READ_MODE_REQUEST)
+                await self._prepare_request_collection()
+                self._request_running = True
+                self._request_task = asyncio.create_task(
+                    self._request_poll_loop()
+                )
+            else:
+                realtime_mode = (
+                    READ_MODE_REALTIME_100HZ
+                    if self.sampling_rate == 100
+                    else READ_MODE_REALTIME_200HZ
+                )
+                await self._write_read_mode(realtime_mode)
+        except Exception:
+            await self._cancel_request_task()
+            if (
+                self.acquisition_mode == ACQUISITION_MODE_REQUEST
+                and self.is_connected()
+            ):
+                try:
+                    await self._request_control_command(
+                        REQUEST_SUB_STOP_MONITOR
+                    )
+                except Exception:
+                    pass
+            self._sensor_notification_started = False
+            await self.client.stop_notify(CHARACTERISTIC_SENSOR_VALUES_UUID)
+            raise
 
     async def step_analysis_notification_handler(self, sender, data):
         """
@@ -1110,7 +1552,25 @@ class Orphe:
         """
         センサの値の通知を停止する
         """
-        await self.client.stop_notify(CHARACTERISTIC_SENSOR_VALUES_UUID)
+        if not self._sensor_notification_started:
+            return
+        try:
+            if self.acquisition_mode == ACQUISITION_MODE_REQUEST:
+                await self._cancel_request_task()
+                stopped = await self._request_control_command(
+                    REQUEST_SUB_STOP_MONITOR
+                )
+                if not stopped:
+                    print("Failed to stop monitor for request mode.")
+                await self._drain_remaining_request_data()
+        finally:
+            try:
+                await self.client.stop_notify(
+                    CHARACTERISTIC_SENSOR_VALUES_UUID
+                )
+            finally:
+                self._sensor_notification_started = False
+                self._drain_request_queue()
 
     async def stop_step_analysis_notification(self):
         """
@@ -1122,4 +1582,13 @@ class Orphe:
         """
         ORPHE COREとの接続を切断する
         """
-        await self.client.disconnect()
+        try:
+            if self._sensor_notification_started and self.is_connected():
+                await self.stop_sensor_values_notification()
+            else:
+                await self._cancel_request_task()
+                self._sensor_notification_started = False
+                self._drain_request_queue()
+        finally:
+            if self.client is not None:
+                await self.client.disconnect()
