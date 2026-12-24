@@ -37,7 +37,13 @@ def lost_data(serial_number_prev, serial_number):
 
 
 async def main():
+    # デフォルトはところてん(request)方式・100Hzです。
     orphe = Orphe()
+
+    # 取得方式と周波数は生成時に切り替えられます。
+    # orphe = Orphe(acquisition_mode="request", sampling_rate=200)
+    # orphe = Orphe(acquisition_mode="realtime", sampling_rate=100)
+    # orphe = Orphe(acquisition_mode="realtime", sampling_rate=200)
 
     # 確認したいコールバックをセットする。コールバック関数定義は上記を参照。
     # orphe.set_got_acc_callback(got_acc)
@@ -53,9 +59,6 @@ async def main():
     # 接続するデバイスを指定する場合はコアモジュールのaddressをconnect()の引数に文字列として渡してください。addressを知りたい場合はscan.pyを実行して該当するデバイスのaddressを確認してください。文字列が空の場合はSERVICE UUIDがORPHE INSOLEと合致する最初に見つかったデバイスに接続します。
     if not await orphe.connect():
         return
-
-    # ジャイロ、加速度、圧力を200Hzでストリーミング(1,3,4のいずれかを指定)
-    await orphe.set_data_streaming_mode(4)
 
     # await orphe.set_acc_range(16)
     # await orphe.print_device_information()

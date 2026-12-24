@@ -37,6 +37,50 @@ python scan.py
 python get_sensor_values.py
 ```
 
+#### 取得方式と周波数
+
+`Orphe`オブジェクトの生成時に、取得方式（`request` / `realtime`）と
+コールバックのサンプリング周波数（100Hz / 200Hz）を指定できます。
+デフォルトは、欠損データを再要求するところてん方式の`request`・100Hzです。
+
+```python
+from orphe_insole import Orphe
+
+# request / 100Hz（デフォルト）
+orphe = Orphe()
+
+# request / 200Hz
+orphe = Orphe(acquisition_mode="request", sampling_rate=200)
+
+# realtime / 100Hz
+orphe = Orphe(acquisition_mode="realtime", sampling_rate=100)
+
+# realtime / 200Hz
+orphe = Orphe(acquisition_mode="realtime", sampling_rate=200)
+```
+
+生成後の接続・コールバック登録・通知開始方法は、どの組み合わせでも共通です。
+
+```python
+orphe.set_got_pressure_callback(got_pressure)
+await orphe.connect()
+await orphe.start_sensor_values_notification()
+```
+
+`request`方式は、デバイス内のリングバッファからシリアル番号順にデータを取得し、
+BLE通信で欠損したデータを再要求します。対応ファームウェア（2025-05-08以降、
+use=`TTRT`）が必要です。停止時にはバッファ内の残りデータを回収するため、
+`stop_sensor_values_notification()`の完了まで時間がかかることがあります。
+
+デバイスのところてんデータは200Hz・ジャイロ・加速度・圧力の形式です。
+`request`・100Hzでは、このデータを10ms間隔に間引いてコールバックします。
+`realtime`・100Hzはジャイロ・加速度・圧力・クオータニオン、
+`realtime`・200Hzはジャイロ・加速度・圧力を取得します。
+
+従来の`set_data_streaming_mode(3)` / `set_data_streaming_mode(4)`も利用できますが、
+新規コードではコンストラクタの`sampling_rate`を使用してください。
+
+
 ### センサ値の換算について（2026-07 更新）
 
 物理値への換算を2箇所修正しました。正規化値（`got_acc_callback` / `got_gyro_callback` で得られる `raw/32768`）と加速度の物理値は変更していません。
